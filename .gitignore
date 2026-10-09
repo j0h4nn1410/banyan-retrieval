@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+/data/
+/cache/
+/runs/
+/checkpoints/
+wandb/
+*.npy
+*.pt
+!tests/fixtures/*.pt
+.env
+docs/

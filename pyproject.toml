@@ -1,0 +1,56 @@
+[project]
+name = "banyan-retrieval"
+version = "0.1.0"
+description = "Image retrieval over frozen ViT patch features with a swappable Banyan pooling head"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "faiss-cpu>=1.15.1",
+    "fastapi>=0.143.0",
+    "numpy>=2.5.3",
+    "torch==2.11.0",
+    "torchvision>=0.26.0",
+    "transformers>=4.56,<6",
+    "uvicorn>=0.54.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.9.25,<0.10"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "retrieval"          # dist name banyan-retrieval, import name retrieval
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }   # must come from the same index as torch
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = ["slow: needs weights or data", "gpu: needs CUDA"]
+
+[tool.ruff]
+extend-exclude = [   # vendored: keep byte-identical to source for provenance diffs
+  "src/retrieval/heads/banyan/funcs.py",
+  "src/retrieval/heads/banyan/batched.py",
+  "src/retrieval/heads/banyan/structure.py",
+]
+
+[[tool.mypy.overrides]]
+module = ["retrieval.heads.banyan.funcs", "retrieval.heads.banyan.batched",
+          "retrieval.heads.banyan.structure"]
+ignore_errors = true
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "mypy>=2.4.0",
+    "pytest>=9.1.1",
+    "ruff>=0.16.10",
+]
