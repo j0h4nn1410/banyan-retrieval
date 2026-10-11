@@ -28,7 +28,7 @@ def hit_at_k(
 
     Raises:
         ValueError: if an input has the wrong number of dimensions, Q differs
-        between inputs, or k is out of range
+            between inputs, or k is out of range.
     """
     if query_labels.ndim != 1:
         raise ValueError(f"query_labels has {query_labels.ndim} dimensions, expected 1")
@@ -50,3 +50,52 @@ def hit_at_k(
     top = ranked_labels[:, :k]
 
     return (top == query_labels[:, None]).any(axis=1)
+
+
+def count_relevant(
+    query_labels: NDArray[np.int64],
+    gallery_labels: NDArray[np.int64],
+    query_in_gallery: bool,
+) -> NDArray[np.int64]:
+    """Returns the number of gallery items sharing each query's label (R for AP@R).
+
+    Args:
+        query_labels: (Q,) label of each query.
+        gallery_labels: (N,) label of each image in the gallery.
+        query_in_gallery: bool, True if each query is also in the gallery; its own
+            match is then subtracted.
+
+    Returns:
+        (Q,) consisting of the counts of relevant images from gallery for each query.
+
+    Raises:
+        ValueError: if an input is not 1-D or any query has no relevant gallery item.
+    """
+
+    if query_labels.ndim != 1:
+        raise ValueError(f"query_labels has {query_labels.ndim} dimensions, expected 1")
+
+    if gallery_labels.ndim != 1:
+        raise ValueError(
+            f"gallery_labels has {gallery_labels.ndim} dimensions, expected 1"
+        )
+
+    unique_labels, label_counts = np.unique(gallery_labels, return_counts=True)
+    freq_labels = dict(zip(unique_labels, label_counts))
+
+    count_list = []
+    for query_label in query_labels:
+        count_list.append(freq_labels.get(query_label, 0))
+
+    counts = np.array(count_list, dtype=np.int64)
+    if query_in_gallery:
+        counts = counts - 1
+
+    invalid_count_indices = np.flatnonzero(counts < 1)
+
+    if invalid_count_indices.size != 0:
+        raise ValueError(
+            f"Query indices {invalid_count_indices.tolist()} have no relevant items in the gallery"
+        )
+
+    return counts
