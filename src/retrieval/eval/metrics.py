@@ -99,3 +99,54 @@ def count_relevant(
         )
 
     return counts
+
+
+def drop_self(
+    ranked_idx: NDArray[np.int64],
+    query_ids: NDArray[np.int64],
+) -> NDArray[np.int64]:
+    """Removes each query's own gallery id from its ranked results.
+
+    Self is removed by id, wherever it sits in the row. If a row does not
+    contain self (e.g. approximate search missed it), its last entry, the
+    weakest match, is dropped instead, so every row keeps exactly K results.
+
+    Each row of ranked_idx is assumed to contain no repeated ids. The search
+    guarantees this, so it is not checked.
+
+    Args:
+        ranked_idx: (Q, K+1) gallery ids of the retrieved items, best first.
+        query_ids: (Q,) gallery id of each query.
+
+    Returns:
+        (Q, K) int64 gallery ids with self removed, ranks in original order.
+
+    Raises:
+        ValueError: if an input has the wrong number of dimensions, Q differs
+            between inputs, or ranked_idx has fewer than 2 columns.
+    """
+    if ranked_idx.ndim != 2:
+        raise ValueError(f"ranked_idx has {ranked_idx.ndim} dimensions, expected 2")
+
+    if query_ids.ndim != 1:
+        raise ValueError(f"query_ids has {query_ids.ndim} dimensions, expected 1")
+
+    if ranked_idx.shape[0] != query_ids.shape[0]:
+        raise ValueError(
+            f"ranked_idx has {ranked_idx.shape[0]} rows but "
+            f"query_ids has {query_ids.shape[0]} entries"
+        )
+
+    if ranked_idx.shape[1] < 2:
+        raise ValueError(
+            f"ranked_idx must have at least 2 columns, got {ranked_idx.shape[1]}"
+        )
+
+    # (Q, K+1) bool, new array so writing into it never touches ranked_idx.
+    is_self = ranked_idx == query_ids[:, None]
+    # Rows without self lose their last entry, so every row loses exactly one.
+    is_self[~is_self.any(axis=1), -1] = True
+
+    # Boolean indexing flattens row by row; the reshape needs one drop per row.
+    kept = ranked_idx[~is_self]
+    return kept.reshape(ranked_idx.shape[0], ranked_idx.shape[1] - 1)
