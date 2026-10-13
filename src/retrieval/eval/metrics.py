@@ -1,6 +1,6 @@
 """Retrieval metrics calculated from ranked label lists.
 
-Every function returns one value per query, so that the
+The metrics return one value per query, so that the
 paired statistics (McNemar on hit@1, bootstrap over queries)
 can be computed later. Average the result yourself to get the
 headline number.
@@ -150,3 +150,83 @@ def drop_self(
     # Boolean indexing flattens row by row; the reshape needs one drop per row.
     kept = ranked_idx[~is_self]
     return kept.reshape(ranked_idx.shape[0], ranked_idx.shape[1] - 1)
+
+
+def ap_at_r(
+    ranked_labels: NDArray[np.int64],
+    query_labels: NDArray[np.int64],
+    r_counts: NDArray[np.int64],
+) -> NDArray[np.float64]:
+    """AP@R per query: mean precision at the relevant ranks among the top R.
+
+    AP@R = (1/R) * sum_{i=1..R} P(i) * rel(i), where rel(i) is 1 if the item at
+    rank i has the query's label and P(i) is the fraction of hits in ranks 1..i.
+    Ranks after R are ignored and the divisor is R, not the number of hits.
+    mAP@R (Musgrave et al. 2020) is ``ap_at_r(...).mean()``.
+
+    Args:
+        ranked_labels: (Q, K) labels of the retrieved items, best first, with
+            each query already removed (see drop_self).
+        query_labels: (Q,) label of each query.
+        r_counts: (Q,) number of relevant gallery items per query, from
+            count_relevant.
+
+    Returns:
+        (Q,) float64 AP@R per query, each in [0, 1].
+
+    Raises:
+        ValueError: if ranked_labels is not 2-D, or query_labels or r_counts is
+            not 1-D; if Q differs between inputs; if any r_counts value is below
+            1; or if the largest R exceeds the number of columns K.
+    """
+
+    if ranked_labels.ndim != 2:
+        raise ValueError(
+            f"ranked_labels has {ranked_labels.ndim} dimensions, expected 2"
+        )
+
+    if query_labels.ndim != 1:
+        raise ValueError(f"query_labels has {query_labels.ndim} dimensions, expected 1")
+
+    if r_counts.ndim != 1:
+        raise ValueError(f"r_counts has {r_counts.ndim} dimensions, expected 1")
+
+    if ranked_labels.shape[0] != query_labels.shape[0]:
+        raise ValueError(
+            f"ranked_labels has {ranked_labels.shape[0]} rows but query_labels has {query_labels.shape[0]} entries"
+        )
+
+    if ranked_labels.shape[0] != r_counts.shape[0]:
+        raise ValueError(
+            f"ranked_labels has {ranked_labels.shape[0]} rows but r_counts has {r_counts.shape[0]} entries"
+        )
+
+    if (r_counts < 1).any():
+        below_one = np.flatnonzero(r_counts < 1).tolist()
+        raise ValueError(
+            f"r_counts must be >= 1, got values below 1 at query indices {below_one}"
+        )
+
+    if r_counts.max() > ranked_labels.shape[1]:
+        raise ValueError(
+            f"ranked_labels has {ranked_labels.shape[1]} columns but the largest R is {r_counts.max()}; retrieve at least that many"
+        )
+
+    # obtain a 2D masked array of every position in ranked_labels where it equals the corresponding query_label
+    same_label_as_query = ranked_labels == query_labels[:, None]
+
+    # the ap_at_r is only calculated over the the corresponding r_counts of a query, remaining items in the
+    # ranking is ignored
+    n_cols = ranked_labels.shape[1]
+    cols = np.arange(n_cols)
+    r_window_mask = cols < r_counts[:, None]
+
+    # maintain a running count of the same labels for every row in same_label_as_query
+    running_counts = same_label_as_query.cumsum(axis=1)
+
+    positions = np.arange(1, ranked_labels.shape[1] + 1)
+
+    # obtaining the precision at every r value ranging from 1 to corresponding r_count
+    p_at_r = (running_counts / positions) * same_label_as_query * r_window_mask
+
+    return p_at_r.sum(axis=1) / r_counts
