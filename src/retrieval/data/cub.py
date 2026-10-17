@@ -82,3 +82,53 @@ def read_cub_meta(root: Path) -> CubMeta:
     )
 
     return cub_data
+
+
+@dataclass(frozen=True, eq=False)
+class DmlSplit:
+    """Positions of the train-class and eval-class images (DML split).
+
+    Attributes:
+        train_idx: (T,) int64, ascending positions i where labels[i] is in 1..100.
+        eval_idx: (E,) int64, ascending positions i where labels[i] is in 101..200.
+    """
+
+    train_idx: NDArray[np.int64]
+    eval_idx: NDArray[np.int64]
+
+
+def dml_split(labels: NDArray[np.int64]) -> DmlSplit:
+    """Split image positions by class: train = classes 1-100, eval = classes 101-200.
+
+    Args:
+        labels: (N,) int64, class id 1..200 per image (CubMeta.labels)
+
+    Returns:
+        DmlSplit with T + E == N. The indices are positions into the arrays of
+        CubMeta (labels[i], paths[i], image_ids[i]), NOT CUB image ids and not
+        positions inside a subset.
+
+    Raises:
+        ValueError: if labels is not 1-D, is empty, or has a value outside 1..200.
+    """
+
+    if labels.ndim != 1:
+        raise ValueError(f"labels has {labels.ndim} dimensions, expected 1")
+
+    if not labels.size:
+        raise ValueError(
+            "labels is empty. Cannot segregate image ids into train and eval sets."
+        )
+
+    min_label = labels.min()
+    max_label = labels.max()
+    if min_label < 1 or max_label > 200:
+        raise ValueError(
+            f"labels must be in [1, 200], got min {min_label} and max {max_label}"
+        )
+
+    labels_mask = labels <= 100
+    train_idx = np.flatnonzero(labels_mask)
+    eval_idx = np.flatnonzero(~labels_mask)
+
+    return DmlSplit(train_idx, eval_idx)

@@ -2,8 +2,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
-from retrieval.data.cub import read_cub_meta
+from retrieval.data.cub import dml_split, read_cub_meta
 
 TOY_IMAGES = "1 001.A/a_1.jpg\n2 001.A/a_2.jpg\n3 002.B/b_1.jpg\n"
 
@@ -42,3 +43,75 @@ def test_read_cub_meta_rejects(tmp_path: Path, labels: str) -> None:
 
     with pytest.raises(ValueError, match=r"image_class_labels\.txt"):
         read_cub_meta(tmp_path)
+
+
+def test_dml_split_toy() -> None:
+    # positions:  0   1   2    3  4    5
+    labels = np.array([1, 1, 101, 2, 200, 100], dtype=np.int64)
+
+    split = dml_split(labels)
+
+    assert split.train_idx.dtype == np.int64
+    assert split.eval_idx.dtype == np.int64
+    np.testing.assert_array_equal(split.train_idx, [0, 1, 3, 5])
+    np.testing.assert_array_equal(split.eval_idx, [2, 4])
+
+
+@pytest.mark.parametrize(
+    ("label", "in_train"),
+    [
+        pytest.param(1, True, id="first_train_class"),
+        pytest.param(100, True, id="last_train_class"),
+        pytest.param(101, False, id="first_eval_class"),
+        pytest.param(200, False, id="last_eval_class"),
+    ],
+)
+def test_dml_split_boundary_labels(label: int, in_train: bool) -> None:
+    split = dml_split(np.array([label], dtype=np.int64))
+
+    assert split.train_idx.tolist() == ([0] if in_train else [])
+    assert split.eval_idx.tolist() == ([] if in_train else [0])
+
+
+def test_dml_split_partitions_unsorted_labels() -> None:
+    # positions:  0    1  2    3   4    5    6
+    labels = np.array([200, 1, 150, 50, 101, 100, 2], dtype=np.int64)
+
+    split = dml_split(labels)
+
+    # train: positions 1, 3, 5, 6; eval: positions 0, 2, 4 (both ascending)
+    np.testing.assert_array_equal(split.train_idx, [1, 3, 5, 6])
+    np.testing.assert_array_equal(split.eval_idx, [0, 2, 4])
+    # together they cover every position exactly once
+    both = np.sort(np.concatenate([split.train_idx, split.eval_idx]))
+    np.testing.assert_array_equal(both, np.arange(len(labels)))
+
+
+@pytest.mark.parametrize(
+    ("labels", "message"),
+    [
+        pytest.param(
+            np.array([[1, 2], [3, 4]], dtype=np.int64),
+            r"labels has 2 dimensions, expected 1",
+            id="two_dimensional",
+        ),
+        pytest.param(
+            np.array([], dtype=np.int64),
+            r"labels is empty",
+            id="empty",
+        ),
+        pytest.param(
+            np.array([1, 0, 5], dtype=np.int64),
+            r"labels must be in \[1, 200\], got min 0 and max 5",
+            id="label_zero",
+        ),
+        pytest.param(
+            np.array([1, 201], dtype=np.int64),
+            r"labels must be in \[1, 200\], got min 1 and max 201",
+            id="label_201",
+        ),
+    ],
+)
+def test_dml_split_rejects(labels: NDArray[np.int64], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        dml_split(labels)
