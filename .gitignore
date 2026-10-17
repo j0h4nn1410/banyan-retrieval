@@ -10,3 +10,6 @@ wandb/
 !tests/fixtures/*.pt
 .env
 docs/
+*.md
+!README.md
+analysis/
