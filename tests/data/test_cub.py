@@ -1,10 +1,11 @@
+import os
 from pathlib import Path
 
 import numpy as np
 import pytest
 from numpy.typing import NDArray
 
-from retrieval.data.cub import dml_split, read_cub_meta
+from retrieval.data.cub import CubMeta, DmlSplit, dml_split, read_cub_meta
 
 TOY_IMAGES = "1 001.A/a_1.jpg\n2 001.A/a_2.jpg\n3 002.B/b_1.jpg\n"
 
@@ -115,3 +116,77 @@ def test_dml_split_partitions_unsorted_labels() -> None:
 def test_dml_split_rejects(labels: NDArray[np.int64], message: str) -> None:
     with pytest.raises(ValueError, match=message):
         dml_split(labels)
+
+
+@pytest.fixture(scope="module")
+def cub_root() -> Path:
+    data_root = os.environ.get("RETRIEVAL_DATA_ROOT")
+    if data_root is None:
+        pytest.skip("RETRIEVAL_DATA_ROOT is not set")
+    return Path(data_root) / "cub" / "CUB_200_2011"
+
+
+@pytest.fixture(scope="module")
+def cub_meta(cub_root: Path) -> CubMeta:
+    return read_cub_meta(cub_root)
+
+
+@pytest.fixture(scope="module")
+def cub_split(cub_meta: CubMeta) -> DmlSplit:
+    return dml_split(cub_meta.labels)
+
+
+@pytest.mark.slow
+def test_real_cub_meta_counts(cub_meta: CubMeta) -> None:
+    n = 11_788
+    assert len(cub_meta.image_ids) == n, (
+        f"image_ids: expected {n}, got {len(cub_meta.image_ids)}"
+    )
+    assert len(cub_meta.paths) == n, f"paths: expected {n}, got {len(cub_meta.paths)}"
+    assert len(cub_meta.labels) == n, (
+        f"labels: expected {n}, got {len(cub_meta.labels)}"
+    )
+    # CUB ids run 1..11788 with no gaps, so arange(1, n + 1)
+    np.testing.assert_array_equal(cub_meta.image_ids, np.arange(1, n + 1))
+    n_classes = np.unique(cub_meta.labels).size
+    assert n_classes == 200, f"classes: expected 200, got {n_classes}"
+
+
+@pytest.mark.slow
+def test_real_cub_paths(cub_root: Path, cub_meta: CubMeta) -> None:
+    first = (
+        cub_root
+        / "images"
+        / "001.Black_footed_Albatross"
+        / "Black_Footed_Albatross_0046_18.jpg"
+    )
+    assert cub_meta.paths[0] == first, (
+        f"first path: expected {first}, got {cub_meta.paths[0]}"
+    )
+    missing = [p for p in cub_meta.paths if not p.exists()]
+    assert not missing, f"{len(missing)} paths do not exist, first 3: {missing[:3]}"
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("which", "size", "first", "last"),
+    [
+        pytest.param("train", 5_864, 1, 100, id="train"),
+        pytest.param("eval", 5_924, 101, 200, id="eval"),
+    ],
+)
+def test_real_dml_split_classes(
+    cub_meta: CubMeta, cub_split: DmlSplit, which: str, size: int, first: int, last: int
+) -> None:
+    idx = getattr(cub_split, f"{which}_idx")
+    assert idx.size == size, f"{which}: expected {size} images, got {idx.size}"
+    classes = np.unique(cub_meta.labels[idx])
+    # classes first..last inclusive, e.g. train 1..100 -> 100 classes
+    np.testing.assert_array_equal(classes, np.arange(first, last + 1))
+
+
+@pytest.mark.slow
+def test_real_dml_split_partitions(cub_meta: CubMeta, cub_split: DmlSplit) -> None:
+    # 5_864 + 5_924 == 11_788
+    both = np.sort(np.concatenate([cub_split.train_idx, cub_split.eval_idx]))
+    np.testing.assert_array_equal(both, np.arange(len(cub_meta.labels)))
