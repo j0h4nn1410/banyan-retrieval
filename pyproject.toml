@@ -47,6 +47,10 @@ module = ["retrieval.heads.banyan.funcs", "retrieval.heads.banyan.batched",
           "retrieval.heads.banyan.structure"]
 ignore_errors = true
 
+[[tool.mypy.overrides]]
+module = ["torchvision", "torchvision.*"]
+ignore_missing_imports = true
+
 [dependency-groups]
 dev = [
     "httpx>=0.28.1",
