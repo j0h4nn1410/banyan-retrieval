@@ -47,7 +47,7 @@ def _stored(tensor: torch.Tensor) -> torch.Tensor:
 def test_round_trip(tmp_path: Path) -> None:
     features = _features()
     _write(tmp_path, features)
-    store = FeatureStore(tmp_path, KEY)
+    store = FeatureStore(tmp_path, KEY, IDS)
 
     output = store.read(np.arange(5))
 
@@ -63,7 +63,7 @@ def test_read_follows_row_order(tmp_path: Path) -> None:
     features = _features()
     _write(tmp_path, features)
 
-    output = FeatureStore(tmp_path, KEY).read(np.array([4, 0, 4]))
+    output = FeatureStore(tmp_path, KEY, IDS).read(np.array([4, 0, 4]))
 
     assert torch.equal(output.cls, _stored(features.cls[[4, 0, 4]]))
     assert torch.equal(output.patches, _stored(features.patches[[4, 0, 4]]))
@@ -88,7 +88,9 @@ def test_cached_mean_pool_matches_on_the_fly(tmp_path: Path) -> None:
     features = _features()
     _write(tmp_path, features)
 
-    cached = FeatureStore(tmp_path, KEY).read(np.arange(5)).patches.mean(dim=(1, 2))
+    cached = (
+        FeatureStore(tmp_path, KEY, IDS).read(np.arange(5)).patches.mean(dim=(1, 2))
+    )
 
     # float16 keeps about 3 decimal digits, so this is close but not exact
     torch.testing.assert_close(
@@ -100,7 +102,7 @@ def test_accepts_inference_mode_tensors(tmp_path: Path) -> None:
     with torch.inference_mode():
         features = _features()
     _write(tmp_path, features)
-    assert len(FeatureStore(tmp_path, KEY)) == 5
+    assert len(FeatureStore(tmp_path, KEY, IDS)) == 5
 
 
 @pytest.mark.parametrize(
@@ -117,7 +119,22 @@ def test_mismatched_key_raises(tmp_path: Path, field: str, value: object) -> Non
     _write(tmp_path, _features())
     requested = dataclasses.replace(KEY, **{field: value})  # type: ignore[arg-type]
     with pytest.raises(ValueError, match=rf"cache mismatch: {field}: cache has"):
-        FeatureStore(tmp_path, requested)
+        FeatureStore(tmp_path, requested, IDS)
+
+
+@pytest.mark.parametrize(
+    "expected_ids",
+    [
+        pytest.param(np.arange(11, 21), id="cache_is_a_subset"),
+        pytest.param(IDS[:3], id="cache_has_extra"),
+        pytest.param(IDS + 100, id="other_images"),
+        pytest.param(IDS[::-1], id="other_order"),
+    ],
+)
+def test_mismatched_images_raise(tmp_path: Path, expected_ids: np.ndarray) -> None:
+    _write(tmp_path, _features())
+    with pytest.raises(ValueError, match=r"different images than requested"):
+        FeatureStore(tmp_path, KEY, expected_ids)
 
 
 def test_unfinished_cache_does_not_load(tmp_path: Path) -> None:
@@ -127,7 +144,7 @@ def test_unfinished_cache_does_not_load(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match=r"incomplete: 3 of 5 rows"):
         writer.close()
     with pytest.raises(FileNotFoundError, match=r"no complete feature cache"):
-        FeatureStore(tmp_path, KEY)
+        FeatureStore(tmp_path, KEY, IDS)
 
 
 def test_unfinished_cache_can_be_rewritten(tmp_path: Path) -> None:
@@ -136,7 +153,7 @@ def test_unfinished_cache_can_be_rewritten(tmp_path: Path) -> None:
 
     _write(tmp_path, features)
 
-    output = FeatureStore(tmp_path, KEY).read(np.arange(5))
+    output = FeatureStore(tmp_path, KEY, IDS).read(np.arange(5))
     assert torch.equal(output.cls, _stored(features.cls))
 
 
@@ -195,7 +212,7 @@ def test_append_rejects(tmp_path: Path, batch: EncoderOutput, match: str) -> Non
     # the rejected batch wrote nothing: the cache can still be completed
     writer.append(_slice(features, 3, 5))
     writer.close()
-    output = FeatureStore(tmp_path, KEY).read(np.arange(5))
+    output = FeatureStore(tmp_path, KEY, IDS).read(np.arange(5))
     assert torch.equal(output.patches, _stored(features.patches))
 
 
@@ -229,14 +246,14 @@ def test_read_rejects(
 ) -> None:
     _write(tmp_path, _features())
     with pytest.raises(error, match=match):
-        FeatureStore(tmp_path, KEY).read(rows)
+        FeatureStore(tmp_path, KEY, IDS).read(rows)
 
 
 def test_file_that_disagrees_with_manifest_raises(tmp_path: Path) -> None:
     _write(tmp_path, _features())
     np.save(tmp_path / "patches.npy", np.zeros((5, 2, 2, 8), dtype=np.float16))
     with pytest.raises(ValueError, match=r"patches.npy is float16 \(5, 2, 2, 8\)"):
-        FeatureStore(tmp_path, KEY)
+        FeatureStore(tmp_path, KEY, IDS)
 
 
 @pytest.mark.parametrize(
@@ -251,4 +268,4 @@ def test_unsupported_manifest_raises(tmp_path: Path, field: str, value: object) 
     path = tmp_path / "manifest.json"
     path.write_text(json.dumps({**json.loads(path.read_text()), field: value}))
     with pytest.raises(ValueError, match=r"unsupported cache"):
-        FeatureStore(tmp_path, KEY)
+        FeatureStore(tmp_path, KEY, IDS)

@@ -173,13 +173,18 @@ class FeatureWriter:
 class FeatureStore:
     """Read-only view of a complete cache. Features come back as float32."""
 
-    def __init__(self, directory: Path, key: CacheKey) -> None:
-        """Open `directory`, requiring its manifest to match `key` exactly.
+    def __init__(
+        self, directory: Path, key: CacheKey, expected_ids: NDArray[np.int64]
+    ) -> None:
+        """Open `directory`, requiring its settings and its images to match.
+
+        The manifest must equal `key`, and the cached image ids must equal
+        `expected_ids` (N,): same ids, same order.
 
         Raises:
             FileNotFoundError: no manifest (missing or unfinished cache).
-            ValueError: the manifest does not match `key`, or the files do not
-                match the manifest.
+            ValueError: the manifest does not match `key`, the files do not
+                match the manifest, or the images are not `expected_ids`.
         """
         path = directory / _MANIFEST
         if not path.exists():
@@ -217,6 +222,13 @@ class FeatureStore:
                     f"{name} is {array.dtype} {array.shape}, "
                     f"manifest says {np.dtype(dtype)} {shape}"
                 )
+
+        # The key says how features were made, not which images they came from.
+        if not np.array_equal(self.image_ids, expected_ids):
+            raise ValueError(
+                f"cache holds different images than requested: cache has {n} ids, "
+                f"requested {expected_ids.size} (ids and order must both match)"
+            )
 
     def __len__(self) -> int:
         return self.manifest.count
