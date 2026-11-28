@@ -1,7 +1,9 @@
+from collections.abc import Callable
+
 import pytest
 import torch
 
-from retrieval.pooling import mean_pool
+from retrieval.pooling import binomial_pool, mean_pool
 
 
 def test_mean_pool_hand_computed() -> None:
@@ -19,6 +21,29 @@ def test_mean_pool_keeps_images_separate() -> None:
 
 
 @pytest.mark.parametrize(
+    "row, col, expected",
+    [
+        pytest.param(1, 1, 4.0, id="centre"),
+        pytest.param(0, 1, 2.0, id="edge"),
+        pytest.param(0, 0, 1.0, id="corner"),
+    ],
+)
+def test_binomial_pool_weights(row: int, col: int, expected: float) -> None:
+    # 3x3 grid, all zero except one patch of 16, so the output is 16 * its weight
+    patches = torch.zeros(1, 3, 3, 1)
+    patches[0, row, col, 0] = 16.0
+    assert torch.equal(binomial_pool(patches), torch.tensor([[expected]]))
+
+
+def test_binomial_pool_of_constant_grid_is_that_constant() -> None:
+    # the weights add to 1; two images also checks they stay separate
+    patches = torch.stack([torch.full((4, 4, 2), 5.0), torch.full((4, 4, 2), 7.0)])
+    expected = torch.tensor([[5.0, 5.0], [7.0, 7.0]])
+    assert torch.equal(binomial_pool(patches), expected)
+
+
+@pytest.mark.parametrize("pool", [mean_pool, binomial_pool])
+@pytest.mark.parametrize(
     "patches, match",
     [
         pytest.param(torch.zeros(2, 2, 3), r"4 dimensions", id="three_dims"),
@@ -30,6 +55,8 @@ def test_mean_pool_keeps_images_separate() -> None:
         pytest.param(torch.zeros(1, 2, 4, 3), r"must be square", id="not_square"),
     ],
 )
-def test_mean_pool_rejects(patches: torch.Tensor, match: str) -> None:
+def test_pool_rejects(
+    pool: Callable[[torch.Tensor], torch.Tensor], patches: torch.Tensor, match: str
+) -> None:
     with pytest.raises(ValueError, match=match):
-        mean_pool(patches)
+        pool(patches)
