@@ -11,10 +11,12 @@ def _check_patches(patches: torch.Tensor) -> None:
         )
 
     if patches.dtype != torch.float32:
-        raise ValueError("patches must be float32")
+        raise ValueError(f"patches must be float32, got {patches.dtype}")
 
     if patches.shape[1] != patches.shape[2]:
-        raise ValueError("The grid must be square")
+        raise ValueError(
+            f"grid must be square, got {patches.shape[1]}x{patches.shape[2]}"
+        )
 
 
 def mean_pool(patches: torch.Tensor) -> torch.Tensor:
