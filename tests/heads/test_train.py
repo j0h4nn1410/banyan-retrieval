@@ -371,6 +371,39 @@ def test_train_target_is_the_frozen_cached_batch(tmp_path: Path, monkeypatch) ->
         assert torch.equal(target, fit[rows].float())  # bitwise the cached leaves
 
 
+def test_grad_norms_are_read_between_backward_and_step(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Adam does not change .grad, so the values alone cannot show the order;
+    # record the calls instead. Every log step must read the gradient norms
+    # after the backward pass and before the optimiser step.
+    events: list[str] = []
+    real_norms, real_step = train_module.grad_norms, torch.optim.Adam.step
+    real_backward = torch.Tensor.backward
+
+    def norms(head: nn.Module) -> dict[str, float]:
+        events.append("norms")
+        return real_norms(head)
+
+    def step(self: torch.optim.Adam, *args: Any, **kw: Any) -> Any:
+        events.append("step")
+        return real_step(self, *args, **kw)
+
+    def backward(self: torch.Tensor, *args: Any, **kw: Any) -> None:
+        events.append("backward")
+        real_backward(self, *args, **kw)
+
+    monkeypatch.setattr(train_module, "grad_norms", norms)
+    monkeypatch.setattr(torch.optim.Adam, "step", step)
+    monkeypatch.setattr(torch.Tensor, "backward", backward)
+    config = _config(max_steps=4, log_every=2, eval_every=100)
+    train(StubHead(2, 3), _leaves(4, 2, 3), _leaves(2, 2, 3), config, tmp_path)
+
+    per_step = ["backward", "step"]
+    logged = ["backward", "norms", "step"]
+    assert events == per_step + logged + per_step + logged
+
+
 def test_train_loss_and_grad_norms_match_independent_step(tmp_path: Path) -> None:
     fit, val = _leaves(4, 3, 4, seed=1), _leaves(2, 3, 4, seed=2)
     config = _config(seed=7, max_steps=1, eval_every=1)
