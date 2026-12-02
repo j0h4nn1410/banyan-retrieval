@@ -22,6 +22,7 @@ from retrieval.features.extract import cache_key
 from retrieval.features.store import FeatureStore, FeatureWriter
 from retrieval.heads import train as train_module
 from retrieval.heads.banyan.model import BanyanConfig, BanyanHead
+from retrieval.heads.flat import FlatConfig, FlatHead
 from retrieval.heads.train import (
     BEST_CKPT,
     INIT_CKPT,
@@ -706,15 +707,10 @@ def test_main_refuses_existing_run(tmp_path: Path) -> None:
         main(_argv(root, "run", "--allow-unregistered"))
 
 
-def test_main_flat_is_not_wired_yet(tmp_path: Path, monkeypatch) -> None:
-    root = _fake_data_root(tmp_path)
-    argv = _argv(root, "run", "--allow-unregistered")
-    argv[argv.index("banyan")] = "flat"
-    with pytest.raises(NotImplementedError, match="flat head"):
-        main([*argv, "--flat-gate-init", "-0.2", "0.2"])
-
-
-def test_main_end_to_end_reads_only_train_rows(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("head", ["banyan", "flat"])
+def test_main_end_to_end_reads_only_train_rows(
+    tmp_path: Path, monkeypatch, head: str
+) -> None:
     root = _fake_data_root(tmp_path)
     read_rows: list[int] = []
     real_read = FeatureStore.read
@@ -725,7 +721,11 @@ def test_main_end_to_end_reads_only_train_rows(tmp_path: Path, monkeypatch) -> N
 
     monkeypatch.setattr(FeatureStore, "read", spy)
     monkeypatch.setattr(train_module, "commit_messages", lambda: "")
-    log = main(_argv(root, "run", "--allow-unregistered"))
+    argv = _argv(root, "run", "--allow-unregistered")
+    if head == "flat":
+        argv[argv.index("banyan")] = "flat"
+        argv += ["--flat-gate-init", "-0.2", "0.2"]
+    log = main(argv)
 
     train_rows = np.flatnonzero(LABELS <= 100)
     assert sorted(read_rows) == train_rows.tolist()  # every train row once, no eval row
@@ -744,7 +744,15 @@ def test_main_end_to_end_reads_only_train_rows(tmp_path: Path, monkeypatch) -> N
         == hashlib.sha256(val_ids.astype(np.int64).tobytes()).hexdigest()
     )
     assert saved["cache_manifest"]["grid"] == GRID
-    assert saved["head"] == {"name": "banyan", "params": 7 * DIM}
+    params = 7 * DIM if head == "banyan" else 3 * GRID * GRID * DIM + DIM
+    assert saved["head"] == {"name": head, "params": params}
+    assert saved["config"]["run"]["flat_gate_init"] == (
+        [-0.2, 0.2] if head == "flat" else None
+    )
+    # The last train row (17) is a fit row here, so a max over the val rows
+    # alone would be smaller.
+    assert train_rows.max() + 1 not in val_ids
+    assert split["max_row_read"] == int(train_rows.max()) == 17
     assert saved["summary"]["steps_run"] == 4
     for name in saved["files"]:
         assert (root / "run" / name).exists()
@@ -765,6 +773,40 @@ def test_load_rows_refuses_rows_outside_train_classes(tmp_path: Path) -> None:
 
 
 def test_build_head_banyan() -> None:
-    head = build_head("banyan", dim=6, seed=3, flat_gate_init=None)
+    head = build_head("banyan", grid=4, dim=6, seed=3, flat_gate_init=None)
     assert isinstance(head, BanyanHead)
     assert head.config == BanyanConfig(dim=6, k=2, seed=3)
+
+
+def test_build_head_flat() -> None:
+    # G != U, so swapping grid and dim changes the parameter shapes. The gate
+    # range is unusual (all negative), so no default range can satisfy it.
+    grid, dim = 3, 5
+    head = build_head("flat", grid=grid, dim=dim, seed=2, flat_gate_init=(-0.7, -0.4))
+    assert isinstance(head, FlatHead)
+    assert head.config == FlatConfig(grid=grid, dim=dim, gate_init=(-0.7, -0.4), seed=2)
+    assert sum(p.numel() for p in head.parameters()) == 3 * grid * grid * dim + dim
+    assert head.encoder.gate.shape == head.decoder.gate.shape == (grid * grid, dim)
+    for gate in (head.encoder.gate, head.decoder.gate):
+        assert gate.min() >= -0.7 and gate.max() <= -0.4
+    with pytest.raises(ValueError, match="flat_gate_init"):
+        build_head("flat", grid=grid, dim=dim, seed=2, flat_gate_init=None)
+
+
+def test_train_runs_a_real_flat_head(tmp_path: Path) -> None:
+    head = build_head("flat", grid=3, dim=4, seed=0, flat_gate_init=(-0.2, 0.2))
+    fit = _leaves(6, 3, 4)
+    config = _config(lr=0.01, max_steps=6, eval_every=3, log_every=3)
+    summary = train(head, fit, fit[:2].clone(), config, tmp_path)
+
+    record = _records(tmp_path, "train")[0]
+    assert record["grad_norm/encoder"] > 0 and record["grad_norm/decoder"] > 0
+    assert {
+        "gate/encoder.gate/mean",
+        "gate/encoder.gate/std",
+        "gate/encoder.gate/sat_frac",
+        "bias/decoder.bias/norm",
+    } <= set(record)
+    assert summary["steps_run"] == 6
+    for val in _records(tmp_path, "val"):
+        assert not any(key.startswith("level_mse") for key in val)

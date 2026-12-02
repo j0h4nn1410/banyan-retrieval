@@ -49,6 +49,7 @@ from retrieval.features.extract import cache_key
 from retrieval.features.store import FeatureStore
 from retrieval.heads.banyan.model import BanyanConfig, BanyanHead
 from retrieval.heads.banyan.trace import level_metrics, level_trace
+from retrieval.heads.flat import FlatConfig, FlatHead
 
 RUN_JSON = "run.json"
 METRICS = "metrics.jsonl"
@@ -708,13 +709,26 @@ def prereg_record(path: Path) -> dict[str, Any]:
 
 
 def build_head(
-    name: str, dim: int, seed: int, flat_gate_init: tuple[float, float] | None
+    name: str,
+    grid: int,
+    dim: int,
+    seed: int,
+    flat_gate_init: tuple[float, float] | None,
 ) -> nn.Module:
-    """An untrained head for leaves of width U = dim."""
+    """An untrained head for (N, G, G, U) leaves, G = grid, U = dim.
+
+    "banyan": BanyanHead at k=2; it reads G from its input, so grid is unused.
+    "flat": FlatHead with one gate per position; flat_gate_init is required
+    (there is no default range).
+    """
     if name == "banyan":
         return BanyanHead(BanyanConfig(dim=dim, k=2, seed=seed))
     if name == "flat":
-        raise NotImplementedError("the flat head is not wired into this trainer yet")
+        if flat_gate_init is None:
+            raise ValueError("the flat head needs flat_gate_init (lo, hi)")
+        return FlatHead(
+            FlatConfig(grid=grid, dim=dim, gate_init=flat_gate_init, seed=seed)
+        )
     raise ValueError(f"unknown head {name!r}")
 
 
@@ -772,7 +786,13 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     # Raises unless the manifest matches the key and the cache holds every
     # CubMeta id in CubMeta order, so cache row i = CubMeta position i.
     store = FeatureStore(run.cache, key, meta.image_ids)
-    head = build_head(run.head, store.manifest.dim, config.seed, run.flat_gate_init)
+    head = build_head(
+        run.head,
+        store.manifest.grid,
+        store.manifest.dim,
+        config.seed,
+        run.flat_gate_init,
+    )
 
     split = dml_split(meta.labels)
     train_rows = split.train_idx
@@ -782,6 +802,10 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     fit_rows, val_rows = train_rows[fit_local], train_rows[val_local]
     fit_leaves = load_rows(store, fit_rows, train_rows)
     val_leaves = load_rows(store, val_rows, train_rows)
+    # The largest cache row read, fit and val together. On CUB the train-class
+    # rows are 0..5863, so a reader can check from run.json alone that no
+    # eval-class row was read.
+    max_row_read = int(max(fit_rows.max(), val_rows.max()))
 
     summary = train(head, fit_leaves, val_leaves, config, run.out)
 
@@ -798,6 +822,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             "train_rows": int(train_rows.size),
             "fit_images": int(fit_rows.size),
             "val_images": int(val_rows.size),
+            "max_row_read": max_row_read,
             "val_per_class": run.val_per_class,
             "split_seed": run.split_seed,
             "seed": config.seed,
