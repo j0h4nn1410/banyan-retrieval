@@ -9,6 +9,8 @@ from retrieval.pooling import (
     binomial_pool,
     cls_mean_pool,
     cls_pool,
+    kernel_pool,
+    make_kernel_pooler,
     mean_pool,
 )
 
@@ -160,3 +162,117 @@ def test_poolers_use_the_right_tensor(name: str, expected: torch.Tensor) -> None
     # cls (7, 8) differs from both, so a pooler that reads the wrong tensor fails
     out = EncoderOutput(cls=torch.tensor([[7.0, 8.0]]), patches=patches)
     assert torch.equal(POOLERS[name](out), expected)
+
+
+# --- kernel_pool ----------------------------------------------------------
+
+
+def test_kernel_pool_uniform_kernel_is_mean_pool() -> None:
+    patches = torch.randn(3, 4, 4, 5, generator=torch.Generator().manual_seed(0))
+    kernel = torch.full((4, 4, 5), 1.0 / 16)
+    torch.testing.assert_close(kernel_pool(patches, kernel), mean_pool(patches))
+
+
+def test_kernel_pool_binomial_kernel_is_binomial_pool() -> None:
+    patches = torch.randn(3, 4, 4, 5, generator=torch.Generator().manual_seed(1))
+    # C(3, r) * C(3, c) / 64, the same for every dimension
+    vec = torch.tensor([1.0, 3.0, 3.0, 1.0])
+    kernel = (torch.outer(vec, vec) / 64.0)[:, :, None].expand(4, 4, 5)
+    torch.testing.assert_close(kernel_pool(patches, kernel), binomial_pool(patches))
+
+
+def test_kernel_pool_hand_computed_per_dimension_weights() -> None:
+    # 2 images, 2x2 grid, U = 2. Dimension 0 takes only the top-left patch;
+    # dimension 1 takes 1x the top-right patch plus 2x the bottom-right patch.
+    kernel = torch.zeros(2, 2, 2)
+    kernel[0, 0, 0] = 1.0
+    kernel[0, 1, 1] = 1.0
+    kernel[1, 1, 1] = 2.0
+    patches = torch.tensor(
+        [
+            [[[1.0, 10.0], [2.0, 20.0]], [[3.0, 30.0], [4.0, 40.0]]],
+            [[[5.0, 50.0], [6.0, 60.0]], [[7.0, 70.0], [8.0, 80.0]]],
+        ]
+    )
+    # image 0: dim 0 = 1; dim 1 = 20 + 2 * 40 = 100
+    # image 1: dim 0 = 5; dim 1 = 60 + 2 * 80 = 220
+    expected = torch.tensor([[1.0, 100.0], [5.0, 220.0]])
+    assert torch.equal(kernel_pool(patches, kernel), expected)
+
+
+def test_kernel_pool_does_not_normalise() -> None:
+    # kernel of all 2s on a grid of all 1s: 4 cells * 2 = 8, not 1
+    patches = torch.ones(1, 2, 2, 3)
+    kernel = torch.full((2, 2, 3), 2.0)
+    assert torch.equal(kernel_pool(patches, kernel), torch.full((1, 3), 8.0))
+
+
+@pytest.mark.parametrize(
+    "patches, match",
+    [
+        pytest.param(torch.zeros(2, 2, 3), r"4 dimensions", id="three_dims"),
+        pytest.param(
+            torch.zeros(1, 2, 2, 3, dtype=torch.float16),
+            r"must be float32",
+            id="float16",
+        ),
+        pytest.param(torch.zeros(1, 2, 4, 3), r"must be square", id="not_square"),
+    ],
+)
+def test_kernel_pool_rejects_patches(patches: torch.Tensor, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        kernel_pool(patches, torch.zeros(2, 2, 3))
+
+
+@pytest.mark.parametrize(
+    "kernel, match",
+    [
+        pytest.param(torch.zeros(2, 2), r"kernel has 2 dimensions", id="two_dims"),
+        pytest.param(
+            torch.zeros(2, 2, 3, dtype=torch.float64),
+            r"kernel must be float32",
+            id="float64",
+        ),
+        pytest.param(torch.zeros(2, 3, 3), r"kernel grid must be square", id="square"),
+        pytest.param(torch.zeros(3, 3, 3), r"kernel has shape", id="grid_mismatch"),
+        pytest.param(torch.zeros(2, 2, 4), r"kernel has shape", id="width_mismatch"),
+    ],
+)
+def test_kernel_pool_rejects_kernel(kernel: torch.Tensor, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        kernel_pool(torch.zeros(1, 2, 2, 3), kernel)
+
+
+def test_make_kernel_pooler_reads_the_patches() -> None:
+    # 1 image, 3x3 grid, U = 2: all zero except the centre patch (18, 18)
+    patches = torch.zeros(1, 3, 3, 2)
+    patches[0, 1, 1] = 18.0
+    kernel = torch.zeros(3, 3, 2)
+    kernel[1, 1] = torch.tensor([0.5, 2.0])
+    # cls (7, 8) differs from the result, so reading the wrong tensor fails
+    out = EncoderOutput(cls=torch.tensor([[7.0, 8.0]]), patches=patches)
+    pooler = make_kernel_pooler(kernel)
+    assert torch.equal(pooler(out), torch.tensor([[9.0, 36.0]]))
+
+
+@pytest.mark.parametrize(
+    "kernel, match",
+    [
+        pytest.param(torch.zeros(2, 2), r"kernel has 2 dimensions", id="two_dims"),
+        pytest.param(
+            torch.zeros(2, 2, 3, dtype=torch.float16),
+            r"kernel must be float32",
+            id="float16",
+        ),
+        pytest.param(torch.zeros(2, 3, 3), r"kernel grid must be square", id="square"),
+    ],
+)
+def test_make_kernel_pooler_rejects_kernel_at_once(
+    kernel: torch.Tensor, match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        make_kernel_pooler(kernel)
+
+
+def test_kernel_pooler_is_not_a_training_free_method() -> None:
+    assert "kernel" not in POOLERS
