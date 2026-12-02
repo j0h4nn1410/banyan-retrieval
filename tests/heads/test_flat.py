@@ -338,3 +338,12 @@ def test_finite_inputs_give_finite_outputs() -> None:
     out = _head(grid=3, dim=4)(torch.randn(2, 3, 3, 4))
     assert math.isfinite(float(out.root.detach().sum()))
     assert math.isfinite(float(out.leaves.detach().sum()))
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float64])
+def test_leaf_grid_returns_float32_for_any_float_dtype(dtype: torch.dtype) -> None:
+    head = _head(grid=3, dim=4)
+    x = torch.randn(2, 3, 3, 4).to(dtype)
+    assert head._leaf_grid(x).dtype == torch.float32
+    assert head.encode(x).dtype == torch.float32
+    assert head(x).leaves.dtype == torch.float32
