@@ -10,11 +10,18 @@ import pytest
 import torch
 import torch.nn.functional as F
 
+from retrieval.encoders.base import EncoderOutput
+from retrieval.encoders.dino import EncoderConfig
+from retrieval.eval.run import evaluate_methods, pool_all
+from retrieval.features.extract import cache_key
+from retrieval.features.store import FeatureStore, FeatureWriter
 from retrieval.heads.banyan import model
 from retrieval.heads.banyan.batched import batched_pyramid
 from retrieval.heads.banyan.funcs import Compose, Decompose
 from retrieval.heads.banyan.model import GATE_INIT, BanyanConfig, BanyanHead
 from retrieval.heads.banyan.structure import Node, build_pyramid, decompose
+from retrieval.index.exact import exact_search
+from retrieval.postprocess import fit_standardiser, postprocess
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
@@ -250,6 +257,54 @@ def test_encode_shape_dtype_no_grad(g: int) -> None:
     assert root.shape == (3, 8)
     assert root.dtype == torch.float32
     assert not root.requires_grad
+
+
+def test_encode_returns_inference_tensor() -> None:
+    root = _head().encode(torch.randn(2, 4, 4, 8))
+    assert root.is_inference()
+    assert not root.requires_grad
+
+
+def test_forward_keeps_gradients() -> None:
+    out = _head()(torch.randn(2, 4, 4, 8))
+    for tensor in (out.root, out.leaves):
+        assert not tensor.is_inference()
+        assert tensor.requires_grad
+
+
+def test_encode_output_works_as_pooler_downstream(tmp_path: Path) -> None:
+    """Inference tensors survive chunked pool_all, cat, standardise and search."""
+    g, u = 4, 8
+    labels = np.repeat(np.arange(101, 105, dtype=np.int64), 5)  # 4 classes x 5
+    n = len(labels)
+    torch.manual_seed(0)
+    patches = torch.randn(n, g, g, u)
+    ids = np.arange(1, n + 1, dtype=np.int64)
+    key = cache_key(EncoderConfig(source="final_norm", layer=None))
+    writer = FeatureWriter(tmp_path / "cache", key, ids)
+    writer.append(EncoderOutput(torch.randn(n, u), patches))
+    writer.close()
+    store = FeatureStore(tmp_path / "cache", key, ids)
+
+    head = _head(dim=u)
+    pooled = pool_all(store, {"banyan": lambda out: head.encode(out.patches)}, 7)
+    roots = pooled["banyan"]  # 3 chunks of 7, 7, 6 rows, concatenated
+    assert roots.shape == (n, u) and roots.dtype == torch.float32
+    whole = head.encode(store.read(np.arange(n, dtype=np.int64)).patches)
+    torch.testing.assert_close(roots, whole, rtol=RTOL, atol=ATOL)
+
+    train = roots[:10]
+    stats = fit_standardiser(train)
+    embedded = postprocess(roots, stats)
+    assert torch.isfinite(embedded).all()
+    torch.testing.assert_close(embedded.norm(dim=1), torch.ones(n))
+    top = exact_search(embedded, embedded, 3)
+    assert top.shape == (n, 3)
+
+    train_idx = np.arange(10, dtype=np.int64)
+    eval_idx = np.arange(10, n, dtype=np.int64)
+    results = evaluate_methods(pooled, train_idx, eval_idx, labels[eval_idx])
+    assert results["banyan"].dim == u
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16, torch.float64])
