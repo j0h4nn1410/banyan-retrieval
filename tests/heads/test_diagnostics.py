@@ -402,6 +402,18 @@ def test_content_adaptivity_disjoint_maps() -> None:
     assert content_adaptivity(w) == pytest.approx(0.5)
 
 
+def test_content_adaptivity_three_images_uses_mean_map() -> None:
+    # maps A = B = all weight on (0, 0), C = all weight on (1, 1).
+    # mean map: 2/3 on (0, 0), 1/3 on (1, 1). Distances: A and B
+    # 0.5 * (1/3 + 1/3) = 1/3, C 0.5 * (2/3 + 2/3) = 2/3; mean 4/9.
+    # (A median map would give 1/3.)
+    w = torch.zeros(3, 2, 2, 1)
+    w[0, 0, 0, 0] = 1.0
+    w[1, 0, 0, 0] = 2.0
+    w[2, 1, 1, 0] = 1.0
+    assert content_adaptivity(w) == pytest.approx(4 / 9)
+
+
 def test_content_adaptivity_is_zero_for_one_kernel() -> None:
     base = _randn(1, 4, 4, 3).abs() + 0.1
     w = torch.cat([base, 3.0 * base, 0.5 * base])
