@@ -4,7 +4,7 @@ The head holds one Compose (3U parameters) and one Decompose (4U parameters)
 and runs only the batched pyramid from `batched.py`. The per-node reference
 path in `structure.py` is for tests; it is never called here.
 
-- `encode(patches)`: (N, G, G, U) -> (N, U) global roots, without gradients.
+- `encode(patches)`: (N, G, G, U) -> (N, U) global roots, under inference mode.
   This is the retrieval embedding; it plugs in as
   `lambda out: head.encode(out.patches)`.
 - `forward(patches)`: the training pass. It returns the roots, the decoded
@@ -133,11 +133,14 @@ class BanyanHead(nn.Module):
     def encode(self, patches: torch.Tensor) -> torch.Tensor:
         """patches (N, G, G, U), any float dtype -> roots (N, U) float32.
 
-        G is read from the input. Runs without gradients, so the result can be
-        collected over many batches without keeping a graph.
+        G is read from the input. Runs under torch.inference_mode(), so the
+        result is an inference tensor (is_inference() is True, requires_grad is
+        False): no graph is kept and it can be collected over many batches. An
+        inference tensor cannot be modified in place or saved for backward
+        outside inference mode; read-only use (cat, standardise, search) is fine.
         """
         leaves = self._leaf_grid(patches)
-        with torch.no_grad():
+        with torch.inference_mode():
             root, _ = batched_pyramid(
                 leaves,
                 self.compose,

@@ -284,24 +284,50 @@ def validity_checks(
     return checks
 
 
-def run_info() -> dict[str, Any]:
-    """Code version, library versions and hardware of this run."""
-    repo = Path(__file__).resolve().parents[3]
+DIRTY_PATHS_SHOWN = 20
+
+
+def git_state(repo: Path) -> dict[str, Any]:
+    """Commit and working-tree state of the git repository at repo.
+
+    Returns:
+        git_commit: HEAD hash, or None.
+        git_dirty: True when the working tree differs from HEAD in any way:
+            modified, staged or deleted tracked files, or untracked files that
+            .gitignore does not cover. Then the commit alone does not
+            reproduce the code that ran. None when the state is unknown.
+        git_dirty_paths: the first DIRTY_PATHS_SHOWN paths from
+            `git status --porcelain` (empty when clean), or None when unknown.
+
+    git missing or repo not a git repository: all three are None.
+    """
 
     def git(*args: str) -> str | None:
         try:
             return subprocess.run(
                 ["git", *args], cwd=repo, capture_output=True, text=True, check=True
-            ).stdout.strip()
+            ).stdout
         except (OSError, subprocess.CalledProcessError):
             return None
 
-    status = git("status", "--porcelain", "--untracked-files=no")
+    commit = git("rev-parse", "HEAD")
+    status = git("status", "--porcelain")
+    if status is None:
+        return {"git_commit": None, "git_dirty": None, "git_dirty_paths": None}
+    # Porcelain lines are "XY path"; the path starts at column 3.
+    paths = [line[3:] for line in status.splitlines()]
     return {
-        "git_commit": git("rev-parse", "HEAD"),
-        # Uncommitted changes to tracked files mean the commit alone does not
-        # reproduce this run.
-        "git_dirty": None if status is None else bool(status),
+        "git_commit": None if commit is None else commit.strip(),
+        "git_dirty": bool(paths),
+        "git_dirty_paths": paths[:DIRTY_PATHS_SHOWN],
+    }
+
+
+def run_info() -> dict[str, Any]:
+    """Code version, library versions and hardware of this run."""
+    repo = Path(__file__).resolve().parents[3]
+    return {
+        **git_state(repo),
         "torch": torch.__version__,
         "numpy": np.__version__,
         "python": platform.python_version(),

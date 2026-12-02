@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -16,10 +17,12 @@ from retrieval.eval.run import (
     chance_r_at_1,
     diff_runs,
     evaluate_methods,
+    git_state,
     main,
     parse_args,
     per_query_arrays,
     pool_all,
+    run_info,
     validity_checks,
 )
 from retrieval.features.extract import cache_key
@@ -287,3 +290,102 @@ def test_main_fails_rerun_check_when_a_query_differs(tmp_path, capsys):
         in second["checks"]["V8"]["detail"]
     )
     assert "table not printed" in capsys.readouterr().out
+
+
+# --- git_state ---------------------------------------------------------------
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A throwaway repo with one commit (tracked.txt) and a .gitignore."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init")
+    # Local config only: the global git config is never read or changed.
+    _git(root, "config", "user.name", "Test")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "commit.gpgsign", "false")
+    (root / "tracked.txt").write_text("a\n")
+    (root / ".gitignore").write_text("ignored.txt\n")
+    _git(root, "add", "tracked.txt", ".gitignore")
+    _git(root, "commit", "-m", "init")
+    return root
+
+
+def test_git_state_clean(repo):
+    state = git_state(repo)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert state == {"git_commit": head, "git_dirty": False, "git_dirty_paths": []}
+    assert len(head) == 40
+
+
+def test_git_state_modified_tracked_file(repo):
+    (repo / "tracked.txt").write_text("changed\n")
+    state = git_state(repo)
+    assert state["git_dirty"] is True
+    assert state["git_dirty_paths"] == ["tracked.txt"]
+
+
+def test_git_state_staged_new_file(repo):
+    (repo / "staged.py").write_text("x = 1\n")
+    _git(repo, "add", "staged.py")
+    state = git_state(repo)
+    assert state["git_dirty"] is True
+    assert state["git_dirty_paths"] == ["staged.py"]
+
+
+def test_git_state_untracked_file_is_dirty(repo):
+    (repo / "new_module.py").write_text("x = 1\n")
+    state = git_state(repo)
+    assert state["git_dirty"] is True
+    assert state["git_dirty_paths"] == ["new_module.py"]
+
+
+def test_git_state_ignored_file_is_clean(repo):
+    (repo / "ignored.txt").write_text("x\n")
+    state = git_state(repo)
+    assert state["git_dirty"] is False
+    assert state["git_dirty_paths"] == []
+
+
+def test_git_state_lists_at_most_20_paths(repo):
+    for i in range(25):
+        (repo / f"u{i:02d}.txt").write_text("x\n")
+    state = git_state(repo)
+    assert state["git_dirty"] is True
+    assert len(state["git_dirty_paths"]) == 20
+
+
+def test_git_state_not_a_repository(tmp_path):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    assert git_state(folder) == {
+        "git_commit": None,
+        "git_dirty": None,
+        "git_dirty_paths": None,
+    }
+
+
+def test_git_state_git_missing(repo, monkeypatch):
+    monkeypatch.setenv("PATH", "")
+    assert git_state(repo) == {
+        "git_commit": None,
+        "git_dirty": None,
+        "git_dirty_paths": None,
+    }
+
+
+def test_run_info_keeps_git_keys():
+    info = run_info()
+    for key in ("git_commit", "git_dirty", "git_dirty_paths", "torch", "numpy"):
+        assert key in info
