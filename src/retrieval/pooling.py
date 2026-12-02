@@ -85,7 +85,56 @@ def cls_mean_pool(cls: torch.Tensor, patches: torch.Tensor) -> torch.Tensor:
     return torch.cat([cls, mean_pool(patches)], dim=1)
 
 
+def _check_kernel(kernel: torch.Tensor) -> None:
+
+    if kernel.ndim != 3:
+        raise ValueError(f"kernel has {kernel.ndim} dimensions, expected 3 dimensions")
+
+    if kernel.dtype != torch.float32:
+        raise ValueError(f"kernel must be float32, got {kernel.dtype}")
+
+    if kernel.shape[0] != kernel.shape[1]:
+        raise ValueError(
+            f"kernel grid must be square, got {kernel.shape[0]}x{kernel.shape[1]}"
+        )
+
+
+def kernel_pool(patches: torch.Tensor, kernel: torch.Tensor) -> torch.Tensor:
+    """patches (N, G, G, U), kernel (G, G, U), both float32 -> (N, U).
+
+    out[n, u] = sum over (r, c) of kernel[r, c, u] * patches[n, r, c, u]: a fixed
+    weighted sum with its own spatial weights for every dimension u. The kernel
+    is used as given: no normalisation and no bias. The same kernel pools every
+    image, so the result does not adapt to image content.
+    """
+
+    _check_patches(patches)
+    _check_kernel(kernel)
+
+    if kernel.shape != patches.shape[1:]:
+        raise ValueError(
+            f"kernel has shape {tuple(kernel.shape)} but patches have grid and "
+            f"width {tuple(patches.shape[1:])}"
+        )
+
+    return (patches * kernel[None]).sum(dim=(1, 2))
+
+
 Pooler = Callable[[EncoderOutput], torch.Tensor]
+
+
+def make_kernel_pooler(kernel: torch.Tensor) -> Pooler:
+    """kernel (G, G, U) float32 -> a Pooler that applies `kernel_pool` to out.patches.
+
+    The kernel is checked once here; `kernel_pool` checks it against each
+    batch of patches. A kernel pooler has fitted state, so it is not one of the
+    training-free methods in POOLERS.
+    """
+
+    _check_kernel(kernel)
+
+    return lambda out: kernel_pool(out.patches, kernel)
+
 
 POOLERS: dict[str, Pooler] = {
     "cls": lambda out: cls_pool(out.cls),
